@@ -1,6 +1,5 @@
-# Private working copy only: builds the tvOS app for the simulator on a hosted macOS runner.
-# macOS minutes are scarce on a private repo, so this runs only for the tvOS branch, cancels
-# superseded runs, and caches the C library (the slow part).
+# Builds the tvOS app for the simulator on a hosted macOS runner. Runs only for the tvOS
+# branch, cancels superseded runs, and caches the C library (the slow part).
 name: tvOS
 
 on:
