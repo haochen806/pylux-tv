@@ -2,10 +2,16 @@
 // Settings matching Android's SettingsActivity exactly
 
 import Foundation
+import os.log
+// tvOS shares only the preference/model types in this file (StreamPreferences, MotionSource,
+// CloudDatacenterStore, ...). The settings UI below is iOS-only: it depends on WebKit and on
+// controls tvOS does not have (Slider, Stepper), so the tvOS target ships its own
+// tvos/PyluxTV/Views/TVSettingsView.swift instead.
+#if !os(tvOS)
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
-import os.log
+#endif
 
 private let settingsLog = OSLog(subsystem: "com.pylux.stream", category: "Settings")
 
@@ -342,6 +348,7 @@ enum CloudDatacenterStore {
     }
 }
 
+#if !os(tvOS)
 // MARK: - Settings View (matches Android SettingsFragment exactly)
 
 struct SettingsView: View {
@@ -1266,3 +1273,4 @@ struct AccountView: View {
         }
     }
 }
+#endif // !os(tvOS)

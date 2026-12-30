@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 // Merges physical `GameController` input with on-screen touch controls into `ChiakiControllerState` (Android `StreamInput`).
 
-import CoreMotion
+#if !os(tvOS)
+import CoreMotion // device sensors; tvOS has no CoreMotion (motion comes from the controller only)
+#endif
 import Foundation
 import GameController
 
@@ -34,11 +36,39 @@ class StreamInput {
     private var motionSource: MotionSource
     private var orientationTracker = ChiakiOrientationTracker()
     private var accelZero = ChiakiAccelNewZero()
+    #if !os(tvOS)
     private let deviceMotion = CMMotionManager()
+    #endif
     private var prefsObserver: NSObjectProtocol?
 
+    /// While true, physical-controller input is withheld from the console (an idle
+    /// gamepad state is sent instead). Used when the controller is driving local UI
+    /// — the tvOS in-stream menu is navigated with the same pad that plays the game,
+    /// so without this every menu d-pad/X press would also reach the console.
+    /// Synthetic overlay input (`syncTouchOverlayState`) is NOT suspended, so the
+    /// menu can still send e.g. a PS-button tap.
+    var physicalInputSuspended = false {
+        didSet {
+            guard physicalInputSuspended != oldValue else { return }
+            mergeGamepadWithTouchAndNotify()
+        }
+    }
+
     /// The currently attached physical controller (if any). Used by `StreamRumbleFeedback` to route haptics.
-    var currentController: GCController? { attachedController ?? GCController.controllers().first }
+    var currentController: GCController? { attachedController ?? Self.fallbackController() }
+
+    /// Controller to use when none has been explicitly attached. On tvOS the Siri
+    /// Remote is itself a `GCController` (micro gamepad only) and is usually first in
+    /// `controllers()`, so a plain `.first` would feed the remote's touch surface to
+    /// the console and ignore the DualSense. Prefer an extended gamepad there.
+    private static func fallbackController() -> GCController? {
+        let all = GCController.controllers()
+        #if os(tvOS)
+        return all.first(where: { $0.extendedGamepad != nil }) ?? all.first
+        #else
+        return all.first
+        #endif
+    }
 
     // MARK: - Lifecycle
 
@@ -72,7 +102,7 @@ class StreamInput {
             self.motionSource = StreamPreferences.load().motionSource
             self.reconfigureMotionSources()
         }
-        if let controller = GCController.controllers().first {
+        if let controller = Self.fallbackController() {
             attachController(controller)
         } else {
             reconfigureMotionSources()
@@ -84,10 +114,12 @@ class StreamInput {
         if let obs = prefsObserver {
             NotificationCenter.default.removeObserver(obs)
         }
+        #if !os(tvOS)
         deviceMotion.stopDeviceMotionUpdates()
+        #endif
         // Power down the controller's sensors too (they were manually activated);
         // leaving them on drains a Bluetooth DualSense after the stream ends.
-        if let motion = (attachedController ?? GCController.controllers().first)?.motion {
+        if let motion = (attachedController ?? Self.fallbackController())?.motion {
             motion.valueChangedHandler = nil
             if motion.sensorsRequireManualActivation && motion.sensorsActive {
                 motion.sensorsActive = false
@@ -118,12 +150,25 @@ class StreamInput {
 
     @objc private func controllerDidConnect(_ notification: Notification) {
         guard let controller = notification.object as? GCController else { return }
+        #if os(tvOS)
+        // Don't let the Siri Remote (micro gamepad only) displace an attached real
+        // gamepad when it reconnects/wakes mid-stream.
+        if controller.extendedGamepad == nil, attachedController?.extendedGamepad != nil { return }
+        #endif
         attachController(controller)
     }
 
     @objc private func controllerDidDisconnect(_ notification: Notification) {
         if notification.object as? GCController === attachedController {
             attachedController = nil
+            #if os(tvOS)
+            // Re-attach whatever is left (handlers are per-controller), preferring a
+            // real gamepad; attachController() reconfigures motion and re-merges.
+            if let next = Self.fallbackController(), next !== (notification.object as? GCController) {
+                attachController(next)
+                return
+            }
+            #endif
         }
         reconfigureMotionSources()
         mergeGamepadWithTouchAndNotify()
@@ -172,11 +217,15 @@ class StreamInput {
 
     /// True when the current MotionSource resolves to this device's sensors.
     private var usesPhoneMotion: Bool {
+        #if os(tvOS)
+        return false // no device sensors on Apple TV
+        #else
         switch motionSource {
         case .phone: return true
         case .auto: return currentController?.motion == nil
         case .controller, .off: return false
         }
+        #endif
     }
 
     /// Start/stop the controller's and the phone's motion sensors to match the
@@ -200,6 +249,7 @@ class StreamInput {
             }
         }
 
+        #if !os(tvOS)
         // Phone sensors via CoreMotion, at the controller-sensor-comparable 60Hz.
         if usesPhoneMotion {
             if !deviceMotion.isDeviceMotionActive && deviceMotion.isDeviceMotionAvailable {
@@ -212,6 +262,7 @@ class StreamInput {
         } else if deviceMotion.isDeviceMotionActive {
             deviceMotion.stopDeviceMotionUpdates()
         }
+        #endif
     }
 
     // MARK: - Merge + notify
@@ -219,14 +270,16 @@ class StreamInput {
     private func mergeGamepadWithTouchAndNotify() {
         var gamepad = ChiakiControllerState()
         chiaki_controller_state_set_idle(&gamepad)
-        let controller = attachedController ?? GCController.controllers().first
-        if let c = controller {
+        let controller = attachedController ?? Self.fallbackController()
+        if let c = controller, !physicalInputSuspended {
             fillGamepadState(&gamepad, controller: c)
             updatePhysicalTouchpad(c)
         } else {
             clearPhysicalTouchpad()
         }
-        applyMotion(to: &gamepad, controller: controller)
+        if !physicalInputSuspended {
+            applyMotion(to: &gamepad, controller: controller)
+        }
         var merged = ChiakiControllerState()
         chiaki_controller_state_set_idle(&merged)
         chiaki_controller_state_or(&merged, &gamepad, &touchOverlayState)
@@ -354,21 +407,25 @@ class StreamInput {
                 accel: (Float(aX), Float(aZ), Float(-aY))
             )
             chiaki_orientation_tracker_apply_to_controller_state(&orientationTracker, &state)
-        } else if usesPhoneMotion, let motion = deviceMotion.deviceMotion {
-            // This device's sensors (CoreMotion), Android-parity mapping for a phone
-            // held landscape: PS(x,y,z) = device(y, z, x). CoreMotion's portrait device
-            // frame is X right / Y toward earpiece / Z out of the screen, and its
-            // acceleration points along gravity while PS reports the reaction force,
-            // hence the negation (same as the controller path).
-            let rr = motion.rotationRate
-            let aX = -(motion.gravity.x + motion.userAcceleration.x)
-            let aY = -(motion.gravity.y + motion.userAcceleration.y)
-            let aZ = -(motion.gravity.z + motion.userAcceleration.z)
-            updateOrientationTracker(
-                gyro: (Float(rr.y), Float(rr.z), Float(rr.x)),
-                accel: (Float(aY), Float(aZ), Float(aX))
-            )
-            chiaki_orientation_tracker_apply_to_controller_state(&orientationTracker, &state)
+        } else {
+            #if !os(tvOS)
+            if usesPhoneMotion, let motion = deviceMotion.deviceMotion {
+                // This device's sensors (CoreMotion), Android-parity mapping for a phone
+                // held landscape: PS(x,y,z) = device(y, z, x). CoreMotion's portrait device
+                // frame is X right / Y toward earpiece / Z out of the screen, and its
+                // acceleration points along gravity while PS reports the reaction force,
+                // hence the negation (same as the controller path).
+                let rr = motion.rotationRate
+                let aX = -(motion.gravity.x + motion.userAcceleration.x)
+                let aY = -(motion.gravity.y + motion.userAcceleration.y)
+                let aZ = -(motion.gravity.z + motion.userAcceleration.z)
+                updateOrientationTracker(
+                    gyro: (Float(rr.y), Float(rr.z), Float(rr.x)),
+                    accel: (Float(aY), Float(aZ), Float(aX))
+                )
+                chiaki_orientation_tracker_apply_to_controller_state(&orientationTracker, &state)
+            }
+            #endif
         }
     }
 

@@ -37,6 +37,9 @@ Pylux is a cross-platform PS4/PS5 Remote Play + Internet/Cloud Play client (fork
     lib changed). Device logs stream over Wi-Fi into `ios/logs/pylux.log`; app relaunch =
     capture relaunch.
   - Android: `android/build.ps1` / `android/build-local.sh`.
+  - tvOS (Apple TV): `./tvos/build.sh doctor|lib|sim|device|logs|stop-logs` (+`PYLUX_FULL_BUILD=1` when the
+    C lib changed). The Xcode project is generated from `tvos/project.yml` (XcodeGen) — edit the spec,
+    never the generated project. Logs land in `tvos/logs/pyluxtv.log`. Read `tvos/HANDOFF.md` first.
 - **DON'T** improvise around the scripts (custom launch paths, alternate log tools, manual
   bundle surgery, `idevicesyslog`, requiring USB for iOS logs, TERM-ing the iOS log capture —
   `stop-logs` handles it).
@@ -45,7 +48,9 @@ Pylux is a cross-platform PS4/PS5 Remote Play + Internet/Cloud Play client (fork
 
 ## iOS ↔ C library boundary
 `ChiakiSession`'s memory layout depends on the lib's CMake config; Xcode compiles ObjC/Swift
-without that config, so struct offsets differ between the two sides.
+without that config, so struct offsets differ between the two sides. The tvOS app (`tvos/`)
+compiles the same bridge sources from `ios/Pylux/Bridge`, so everything below applies to it too
+(`tvos/build.sh` runs the same check over both trees).
 - **DON'T** call `static inline` chiaki functions that touch struct fields from `ios/Pylux/**`
   (e.g. the `chiaki_session_set_*` sink/callback setters) — the write lands at the wrong
   offset and silently no-ops. `ios/build.sh` fails the build on violations
@@ -63,3 +68,9 @@ without that config, so struct offsets differ between the two sides.
   dialogs overriding `seedFocus()`; don't add competing `forceActiveFocus` calls.
 - iOS binds the Create/PS controller buttons to system gestures by default;
   `StreamInput.attachController` claims them with `preferredSystemGestureState = .disabled`.
+- tvOS: `tvos/PyluxTV` holds only the focus-driven UI; bridge, models and stream services are the
+  iOS files, included by path (list in `tvos/project.yml`). Platform differences in shared files are
+  `#if os(tvOS)` — don't copy a shared file into `tvos/`. On tvOS a controller's Circle/Options are
+  the system "back" press, so the stream runs in a `GCEventViewController`
+  (`TVStreamViewController`) that turns controller-to-UIKit delivery off while playing, and the Siri
+  Remote is a `GCController` too (`StreamInput` prefers an extended gamepad there).
