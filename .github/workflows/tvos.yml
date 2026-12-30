@@ -20,8 +20,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Temporary: shows whether hosted runners pick up jobs at all for this repository.
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "linux runner ok"
+
   simulator:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
